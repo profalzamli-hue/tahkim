@@ -1,0 +1,52 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function verified() { return request.auth != null && request.auth.token.email_verified == true; }
+    function myEmail() { return request.auth.token.email.lower(); }
+    function meDoc() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function ok() { return verified() && exists(/databases/$(database)/documents/users/$(request.auth.uid)) && meDoc().status == 'approved'; }
+    function role() { return meDoc().role; }
+    function isAdmin() { return ok() && role() == 'محكم + مدير النظام'; }
+    function isChair() { return ok() && (role() == 'محكم + مدير النظام' || role() == 'رئيس اللجنة'); }
+    function isReviewerRole() { return ok() && (role() == 'محكم' || role() == 'محكم + مدير النظام' || role() == 'رئيس اللجنة'); }
+    function isManager() { return ok() && (role() == 'محكم + مدير النظام' || role() == 'رئيس اللجنة' || role() == 'منسق الدراسات العليا'); }
+    function canSub(s) { return ok() && (role() == 'محكم + مدير النظام' || meDoc().sub == 'all' || meDoc().sub == s); }
+
+    match /users/{uid} {
+      allow read: if request.auth != null && (request.auth.uid == uid || isAdmin());
+      allow create: if verified() && request.auth.uid == uid
+        && request.resource.data.email == myEmail()
+        && ((request.resource.data.status == 'pending' && !('role' in request.resource.data) && !('sub' in request.resource.data))
+            || (myEmail() == 'profalzamli@gmail.com' && request.resource.data.status == 'approved' && request.resource.data.role == 'محكم + مدير النظام'));
+      allow update, delete: if isAdmin();
+    }
+
+    match /plans/{id} {
+      allow read: if canSub(resource.data.get('sub', 'A'));
+      allow create: if isManager() && canSub(request.resource.data.get('sub', 'A'));
+      allow update: if isManager() && canSub(resource.data.get('sub', 'A')) && canSub(request.resource.data.get('sub', 'A'));
+      allow delete: if isChair() && canSub(resource.data.get('sub', 'A'));
+    }
+
+    match /reviews/{key} {
+      allow read: if isChair() || (isReviewerRole() && key == myEmail());
+      allow write: if isReviewerRole() && key == myEmail();
+    }
+
+    match /decisions/{id} {
+      allow read: if ok();
+      allow write: if isChair();
+    }
+
+    match /students/{id} {
+      allow read: if ok() && (role() == 'محكم + مدير النظام' || role() == 'رئيس اللجنة' || role() == 'منسق الدراسات العليا' || role() == 'رئيس القسم' || role() == 'مفوض مجلس القسم');
+      allow write: if isManager();
+    }
+
+    match /config/{doc} {
+      allow read: if ok();
+      allow write: if isAdmin() || (doc in ['students', 'faculty', 'hours'] && isManager());
+    }
+  }
+}
